@@ -10,7 +10,9 @@
     "build": "./scripts/build.sh",
     "typecheck": "bunx tsc -p tsconfig.host.json && bunx tsc -p tsconfig.extension.json && bunx tsc -p tsconfig.json",
     "daemon": "bun run daemon/index.ts",
-    "cli": "bun run cli/index.ts"
+    "cli": "bun run cli/index.ts",
+    "server": "bun run server/index.ts",
+    "server:dev": "bun --watch run server/index.ts"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^20.9.0",
@@ -20,6 +22,8 @@
     "ocrad.js": "^0.0.1"
   },
   "dependencies": {
-    "html-to-image": "^1.11.13"
+    "html-to-image": "^1.11.13",
+    "elysia": "^1.2.0",
+    "@elysiajs/swagger": "^1.2.0"
   }
 }

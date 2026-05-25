@@ -1,4 +1,4 @@
-import { sendToHost, activeTransport, connectToHost, connectWsChannel } from "./transport"
+import { sendToHost, activeTransport, connectWsChannel } from "./transport"
 import { isTabInInterceptorGroup, interceptorGroupId, ensureInterceptorGroup, SENSITIVE_ACTIONS, verifyTabUrl } from "./tab-group"
 import { routeAction } from "./router"
 
@@ -55,8 +55,7 @@ export async function handleDaemonMessage(msg: {
       console.warn(`message queue at ${messageQueue.length}/${MESSAGE_QUEUE_CAP}`)
     }
     messageQueue.push(msg)
-    connectToHost()
-    connectWsChannel()
+    connectWsChannel()   // EDITH fork: WebSocket-only transport
     return
   }
 

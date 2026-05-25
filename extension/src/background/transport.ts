@@ -344,25 +344,11 @@ export function registerStorageContextListener(): void {
   })
 }
 
+// EDITH fork: alarm only maintains the WebSocket channel — no native messaging.
 export function registerAlarmListener(): void {
   chrome.alarms.create("keepalive", { periodInMinutes: 0.5 })
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== "keepalive") return
-    if (!nativePort) connectToHost()
     if (!wsChannel || wsChannel.readyState === WebSocket.CLOSED) connectWsChannel()
-    if (activeTransport === "native" && nativePort) {
-      if (shouldSkipNativeKeepalive(Date.now(), lastNativeActivityAt, RECENT_NATIVE_ACTIVITY_GRACE_MS)) return
-      const port = nativePort
-      const res = safeNativePortPing(port)
-      if (!res.posted) {
-        console.error("native keepalive ping failed:", res.error)
-        clearNativeStateFor(port)
-        return
-      }
-      keepalivePongTimer = setTimeout(() => {
-        console.error(`keepalive pong timeout (${NATIVE_KEEPALIVE_PONG_TIMEOUT_MS / 1000}s) — forcing reconnect`)
-        disconnectNativePort(port)
-      }, NATIVE_KEEPALIVE_PONG_TIMEOUT_MS)
-    }
   })
 }

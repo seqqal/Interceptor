@@ -25,6 +25,7 @@ import { handleModals, handlePanels } from "./content/inspection/modals"
 import { handleFindElement, handleSemanticResolve, handleFindAndClick, handleFindAndType, handleFindAndCheck } from "./content/find"
 import { handleCanvasAction } from "./content/scene/engine"
 import { handleDomScreenshot } from "./content/dom-screenshot"
+import { handleSelectorGet } from "./content/data/selector"
 
 type Action = { type: string; [key: string]: unknown }
 type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown; changes?: unknown }
@@ -203,6 +204,8 @@ async function executeAction(action: Action): Promise<ActionResult> {
         }
         return { success: true, data: { results, elapsed: Date.now() - batchStart } }
       }
+      case "selector_get":
+        return handleSelectorGet(action as Parameters<typeof handleSelectorGet>[0])
       case "evaluate":
         return { success: false, error: "evaluate is handled by background script — this should not be reached" }
       default:

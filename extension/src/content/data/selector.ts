@@ -1,0 +1,123 @@
+/**
+ * selector.ts — CSS / XPath selector extraction
+ *
+ * Given a ref that resolves to a DOM element, returns all the selector
+ * handles EDITH needs to store a persistent pointer to the element:
+ *   css, xpath, id, role, ariaLabel, dataTestId, name, text snippet.
+ *
+ * Used by the `selector_get` action dispatched from server/index.ts via
+ *   GET /browser/selector/:ref
+ */
+
+import { resolveRef } from "../ref-registry"
+
+// ── CSS selector ─────────────────────────────────────────────────────────────
+
+function escapeCss(str: string): string {
+  // CSS.escape is available in the browser's isolated world
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(str)
+  }
+  // Fallback: escape special chars manually
+  return str.replace(/([!"#$%&'()*+,.\/:;<=>?@[\\\]^`{|}~])/g, "\\$1")
+}
+
+function buildCSSSelector(el: Element): string {
+  // Fastest path: unique ID
+  if (el.id) return `#${escapeCss(el.id)}`
+
+  const parts: string[] = []
+  let current: Element | null = el
+
+  while (current && current !== document.body && current !== document.documentElement) {
+    let segment = current.tagName.toLowerCase()
+
+    if (current.id) {
+      // Found a unique ID ancestor — anchor here and stop
+      segment = `#${escapeCss(current.id)}`
+      parts.unshift(segment)
+      break
+    }
+
+    // Add meaningful class names (skip utility/generated ones)
+    const classes = [...current.classList]
+      .filter(c =>
+        !c.startsWith("__interceptor") &&
+        !/^[a-z]{1,2}[0-9]/.test(c) &&  // skip single-letter+digit hashes
+        c.length <= 40                    // skip extremely long generated names
+      )
+    if (classes.length > 0) {
+      segment += classes.slice(0, 3).map(c => `.${escapeCss(c)}`).join("")
+    }
+
+    // Disambiguate siblings with the same tag
+    const parent = current.parentElement
+    if (parent) {
+      const sameTags = [...parent.children].filter(s => s.tagName === current!.tagName)
+      if (sameTags.length > 1) {
+        segment += `:nth-of-type(${sameTags.indexOf(current) + 1})`
+      }
+    }
+
+    parts.unshift(segment)
+    current = current.parentElement
+  }
+
+  return parts.join(" > ") || el.tagName.toLowerCase()
+}
+
+// ── XPath ─────────────────────────────────────────────────────────────────────
+
+function buildXPath(el: Element): string {
+  if (el.id) return `//*[@id="${el.id}"]`
+
+  const parts: string[] = []
+  let current: Element | null = el
+
+  while (current && current !== document.documentElement) {
+    const tag    = current.tagName.toLowerCase()
+    const parent = current.parentElement
+    if (!parent) break
+
+    const sameTags = [...parent.children].filter(s => s.tagName === current!.tagName)
+    const index    = sameTags.indexOf(current) + 1
+    parts.unshift(sameTags.length === 1 ? tag : `${tag}[${index}]`)
+
+    current = parent
+  }
+
+  return "/" + parts.join("/")
+}
+
+// ── Handler ───────────────────────────────────────────────────────────────────
+
+export function handleSelectorGet(
+  action: { type: string; ref?: string }
+): { success: boolean; data?: unknown; error?: string } {
+  const { ref } = action
+  if (!ref) return { success: false, error: "ref is required" }
+
+  const el = resolveRef(ref)
+  if (!el) return { success: false, error: `ref "${ref}" is stale or not found — re-read the tree` }
+
+  const htmlEl = el as HTMLElement
+
+  return {
+    success: true,
+    data: {
+      ref,
+      css:           buildCSSSelector(el),
+      xpath:         buildXPath(el),
+      id:            htmlEl.id || null,
+      role:          el.getAttribute("role") || el.tagName.toLowerCase(),
+      ariaLabel:     el.getAttribute("aria-label") || null,
+      ariaDescribedBy: el.getAttribute("aria-describedby") || null,
+      name:          el.getAttribute("name") || null,
+      dataTestId:    el.getAttribute("data-testid") || el.getAttribute("data-test-id") || null,
+      placeholder:   el.getAttribute("placeholder") || null,
+      tag:           el.tagName.toLowerCase(),
+      type:          el.getAttribute("type") || null,
+      text:          (htmlEl.innerText || htmlEl.textContent || "").trim().slice(0, 120) || null,
+    }
+  }
+}

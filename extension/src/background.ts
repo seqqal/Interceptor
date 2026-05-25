@@ -1,6 +1,8 @@
-import { connectToHost, connectWsChannel, registerAlarmListener, registerSwKeepaliveListener, registerStorageContextListener } from "./background/transport"
+// EDITH fork: native messaging removed — WebSocket is the only transport.
+// ensureInterceptorGroup removed so any tab can be controlled (no group enforcement).
+import { connectWsChannel, registerAlarmListener, registerSwKeepaliveListener, registerStorageContextListener } from "./background/transport"
 import { registerCdpListeners } from "./background/cdp"
-import { registerTabGroupListeners, ensureInterceptorGroup } from "./background/tab-group"
+import { registerTabGroupListeners } from "./background/tab-group"
 
 // Register all event listeners
 registerCdpListeners()
@@ -9,17 +11,8 @@ registerAlarmListener()
 registerSwKeepaliveListener()
 registerStorageContextListener()
 
-// Startup connections
-chrome.runtime.onInstalled.addListener(() => {
-  connectToHost()
-  connectWsChannel()
-  ensureInterceptorGroup()
-})
-chrome.runtime.onStartup.addListener(() => {
-  connectToHost()
-  connectWsChannel()
-  ensureInterceptorGroup()
-})
+// Startup connections — WebSocket only
+chrome.runtime.onInstalled.addListener(() => { connectWsChannel() })
+chrome.runtime.onStartup.addListener(()   => { connectWsChannel() })
 
-connectToHost()
 connectWsChannel()
