@@ -1,0 +1,11 @@
+{
+  "name": "com.edith.bridge",
+  "description": "EDITH Browser Bridge — auto-starts the HTTP + WebSocket server",
+  "path": "__SERVER_PATH__",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://hkjbaciefhhgekldhncknbjkofbpenng/",
+    "chrome-extension://clcflogdlhfnlibdiahigikhpnlmhnpl/",
+    "chrome-extension://icbmachoifbaiepkgmkdmiomnhmbgigi/"
+  ]
+}

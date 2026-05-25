@@ -1,0 +1,11 @@
+﻿{
+  "name": "com.edith.bridge",
+  "description": "EDITH Browser Bridge â€” auto-starts the HTTP + WebSocket server",
+  "path": "C:/Users/asaqqal/OneDrive - SQLI/Documents/SQLI/Browser/Interceptor/dist/edith-bridge.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://hkjbaciefhhgekldhncknbjkofbpenng/",
+    "chrome-extension://clcflogdlhfnlibdiahigikhpnlmhnpl/",
+    "chrome-extension://icbmachoifbaiepkgmkdmiomnhmbgigi/"
+  ]
+}

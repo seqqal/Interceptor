@@ -1,6 +1,8 @@
-// EDITH fork: native messaging removed — WebSocket is the only transport.
-// ensureInterceptorGroup removed so any tab can be controlled (no group enforcement).
-import { connectWsChannel, registerAlarmListener, registerSwKeepaliveListener, registerStorageContextListener } from "./background/transport"
+// EDITH fork:
+//   • connectToHost()  → spawns the bridge server via native messaging (auto-start)
+//   • connectWsChannel() → actual transport (WebSocket to the running server)
+//   • ensureInterceptorGroup removed → any tab is controllable (no group enforcement)
+import { connectToHost, connectWsChannel, registerAlarmListener, registerSwKeepaliveListener, registerStorageContextListener } from "./background/transport"
 import { registerCdpListeners } from "./background/cdp"
 import { registerTabGroupListeners } from "./background/tab-group"
 
@@ -11,8 +13,11 @@ registerAlarmListener()
 registerSwKeepaliveListener()
 registerStorageContextListener()
 
-// Startup connections — WebSocket only
-chrome.runtime.onInstalled.addListener(() => { connectWsChannel() })
-chrome.runtime.onStartup.addListener(()   => { connectWsChannel() })
+// On install / browser start: spawn server first, then open WS channel.
+// connectToHost() fires native messaging → Chrome auto-starts the binary →
+// binary confirms pong → connectWsChannel() connects to ws://localhost:19222.
+chrome.runtime.onInstalled.addListener(() => { connectToHost(); connectWsChannel() })
+chrome.runtime.onStartup.addListener(()   => { connectToHost(); connectWsChannel() })
 
+connectToHost()
 connectWsChannel()

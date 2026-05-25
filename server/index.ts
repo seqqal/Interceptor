@@ -1,44 +1,153 @@
 /**
  * EDITH Browser Bridge
  *
- * HTTP API + Swagger UI (via Elysia) for EDITH's Symfony orchestrator.
- * The Chrome extension connects on a separate WebSocket server (port 19222).
+ * Runs in two modes depending on how it is launched:
  *
- * Start:          bun run server
- * Swagger UI:     http://localhost:3000/swagger
- * OpenAPI spec:   http://localhost:3000/swagger/json
+ * ┌─────────────────────────────────────────────────────────────────────────┐
+ * │ NATIVE MESSAGING MODE  (Chrome spawns this binary automatically)        │
+ * │                                                                         │
+ * │  1. Check if the standalone server is already running (/health probe)   │
+ * │  2. If not → spawn self with --standalone (detached, survives Chrome)   │
+ * │  3. Wait up to 5 s for it to answer GET /health                         │
+ * │  4. Send { type:"pong" } back to Chrome (extension reads this as OK)    │
+ * │  5. Keep reading stdin (Chrome native-messaging keepalive)              │
+ * │  6. Exit when stdin closes — the standalone server keeps running        │
+ * └─────────────────────────────────────────────────────────────────────────┘
  *
- * Architecture:
- *   EDITH Symfony  ──HTTP :3000──▶  Elysia routes (this file)
- *                                        │
- *                                   callExtension()
- *                                        │
- *                               WebSocket :19222
- *                                        │
- *                            Chrome Extension SW
- *                                        │
- *                                   content script
- *                                        │
- *                                       DOM
+ * ┌─────────────────────────────────────────────────────────────────────────┐
+ * │ STANDALONE MODE  (bun run server  OR  --standalone flag)                │
+ * │                                                                         │
+ * │  • Elysia HTTP REST API on :3000  (Swagger UI at /swagger)             │
+ * │  • WebSocket server on :19222  (extension connects here)               │
+ * └─────────────────────────────────────────────────────────────────────────┘
+ *
+ * Setup (one-time):  bash scripts/install-bridge.sh   (or .bat on Windows)
+ * After setup:       loading the extension in Chrome is the only step needed.
  */
 
 import { Elysia, t } from "elysia"
 import { swagger } from "@elysiajs/swagger"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, writeFileSync, existsSync, readFileSync } from "node:fs"
+import { spawn } from "node:child_process"
 
 // ── Config ────────────────────────────────────────────────────────────────────
 const WS_PORT   = parseInt(process.env.EDITH_WS_PORT   || "19222")
 const HTTP_PORT = parseInt(process.env.EDITH_HTTP_PORT || "3000")
+const IS_WIN    = process.platform === "win32"
+const TEMP      = IS_WIN ? (process.env.TEMP || "C:\\Temp") : "/tmp"
+const PID_PATH  = `${TEMP}${IS_WIN ? "\\" : "/"}edith-bridge.pid`
 const LOG_PATH  = process.env.EDITH_LOG_PATH ||
-  (process.platform === "win32" ? "C:\\Temp\\edith-bridge.log" : "/tmp/edith-bridge.log")
+  `${TEMP}${IS_WIN ? "\\" : "/"}edith-bridge.log`
 const REQUEST_TIMEOUT_MS = 60_000
 const WS_QUEUE_CAP = 50
+const STANDALONE = process.argv.includes("--standalone")
 
 // ── Logger ────────────────────────────────────────────────────────────────────
 function log(msg: string) {
   const line = `[${new Date().toISOString()}] ${msg}\n`
   try { appendFileSync(LOG_PATH, line) } catch { /**/ }
   console.log(msg)
+}
+
+// ── Native messaging mode ─────────────────────────────────────────────────────
+// Chrome spawns this binary when the extension calls connectNative("com.edith.bridge").
+// This bootstrap function:
+//   1. Checks if a standalone server is already running
+//   2. If not → spawns one (detached, survives Chrome closing)
+//   3. Waits for it to be healthy
+//   4. Notifies Chrome (sends pong) so the extension knows the WS server is ready
+//   5. Keeps reading stdin until Chrome disconnects, then exits
+
+if (!STANDALONE) {
+  runNativeMessagingMode()
+}
+
+async function isServerRunning(): Promise<boolean> {
+  try {
+    const res = await fetch(`http://localhost:${HTTP_PORT}/health`, { signal: AbortSignal.timeout(1000) })
+    return res.ok
+  } catch { return false }
+}
+
+async function waitForServer(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await isServerRunning()) return true
+    await Bun.sleep(200)
+  }
+  return false
+}
+
+function spawnStandaloneServer(): void {
+  // When compiled (bun build --compile), execPath IS the binary → just add --standalone.
+  // When running in dev mode (bun run server/index.ts), execPath is bun → pass script path too.
+  const isBunDev = /bun(?:\.exe)?$/i.test(process.execPath) && process.argv[1]
+  const command  = process.execPath
+  const args     = isBunDev ? [process.argv[1], "--standalone"] : ["--standalone"]
+  log(`spawning standalone server: ${command} ${args.join(" ")}`)
+  try {
+    const child = spawn(command, args, { detached: true, stdio: "ignore" })
+    child.unref()
+  } catch (err) {
+    log(`spawn failed: ${(err as Error).message}`)
+  }
+}
+
+// Write framed native-messaging message to stdout (Chrome protocol)
+function nmWrite(msg: unknown): void {
+  try {
+    const encoded = Buffer.from(JSON.stringify(msg), "utf-8")
+    const header  = Buffer.alloc(4)
+    header.writeUInt32LE(encoded.byteLength, 0)
+    process.stdout.write(Buffer.concat([header, encoded]))
+  } catch { /**/ }
+}
+
+async function runNativeMessagingMode(): Promise<never> {
+  log("native messaging mode — checking if standalone server is running")
+
+  const alreadyUp = await isServerRunning()
+  if (!alreadyUp) {
+    log("standalone not running — spawning it")
+    spawnStandaloneServer()
+    const ready = await waitForServer(6_000)
+    if (!ready) {
+      log("standalone server did not start in time")
+      nmWrite({ type: "pong", ok: false, error: "server failed to start" })
+      process.exit(1)
+    }
+    log("standalone server is up")
+  } else {
+    log("standalone server already running")
+  }
+
+  // Tell the extension the server is ready
+  nmWrite({ type: "pong", ok: true })
+
+  // Keep the native messaging process alive while Chrome holds the port open.
+  // Read + respond to pings so Chrome doesn't time out the native host.
+  let stdinBuf = Buffer.alloc(0)
+  process.stdin.on("data", (chunk: Buffer) => {
+    stdinBuf = Buffer.concat([stdinBuf, chunk])
+    while (stdinBuf.length >= 4) {
+      const msgLen = stdinBuf.readUInt32LE(0)
+      if (msgLen === 0 || msgLen > 1024 * 1024) { stdinBuf = Buffer.alloc(0); break }
+      if (stdinBuf.length < 4 + msgLen) break
+      try {
+        const msg = JSON.parse(stdinBuf.subarray(4, 4 + msgLen).toString("utf-8"))
+        if (msg?.type === "ping") nmWrite({ type: "pong", ok: true })
+      } catch { /**/ }
+      stdinBuf = stdinBuf.subarray(4 + msgLen)
+    }
+  })
+  process.stdin.on("end", () => {
+    log("native messaging stdin closed — launcher exiting (standalone server stays alive)")
+    process.exit(0)
+  })
+  process.stdin.resume()
+
+  // Keep this launcher alive until stdin closes
+  while (true) await Bun.sleep(30_000)
 }
 
 // ── Pending requests ──────────────────────────────────────────────────────────
@@ -101,6 +210,11 @@ function callExtension(
     sendToExtension({ id, action, tabId })
   })
 }
+
+// ── Standalone-only: Elysia HTTP + WS servers ────────────────────────────────
+// Everything below only runs when launched with --standalone (or via `bun run server`).
+// In native-messaging mode the file exits via runNativeMessagingMode() above.
+if (STANDALONE) {
 
 // ── Shared response schemas (for Swagger) ─────────────────────────────────────
 const SuccessResponse = t.Object({
@@ -588,6 +702,8 @@ log(`  OpenAPI spec       : http://localhost:${HTTP_PORT}/swagger/json`)
 log(`  Extension WS       : ws://localhost:${WS_PORT}`)
 log(`  Log                : ${LOG_PATH}`)
 
-// Keep process alive
+// Keep standalone process alive
 async function keepAlive() { while (true) await Bun.sleep(30_000) }
 keepAlive()
+
+} // end if (STANDALONE)

@@ -132,96 +132,7 @@ function scheduleWsReconnect(): void {
   wsReconnectDelay = nextReconnectDelay(wsReconnectDelay)
 }
 
-function scheduleNativeReconnect(): void {
-  if (nativeReconnectTimer) return
-  if (nativePort || isConnecting) return
-  const delay = delayWithJitter(nativeReconnectDelay)
-  nativeReconnectTimer = setTimeout(() => {
-    nativeReconnectTimer = null
-    connectToHost()
-  }, delay)
-  nativeReconnectDelay = nextReconnectDelay(nativeReconnectDelay)
-}
-
-export function connectToHost(): void {
-  if (nativePort || isConnecting) return
-  isConnecting = true
-
-  const port = chrome.runtime.connectNative("com.interceptor.host")
-
-  const handshakeTimer = setTimeout(() => {
-    console.error("native host handshake timeout (10s)")
-    disconnectNativePort(port)
-    scheduleNativeReconnect()
-  }, 10000)
-
-  port.onMessage.addListener((msg: {
-    id?: string; type?: string
-    action?: { type: string; [key: string]: unknown }
-    tabId?: number
-  }) => {
-    if (msg.type === "pong") {
-      lastNativeActivityAt = Date.now()
-      if (pendingHandshakePort === port) {
-        clearTimeout(handshakeTimer)
-        pendingHandshakePort = null
-        activeTransport = "native"
-        nativeReconnectDelay = INITIAL_RECONNECT_DELAY_MS
-        if (nativeReconnectTimer) {
-          clearTimeout(nativeReconnectTimer)
-          nativeReconnectTimer = null
-        }
-        isConnecting = false
-        console.log("native host connected (pong received)")
-        emitEvent("connection_established")
-        drainMessageQueue()
-      }
-      if (keepalivePongTimer) {
-        clearTimeout(keepalivePongTimer)
-        keepalivePongTimer = null
-      }
-      return
-    }
-    lastNativeActivityAt = Date.now()
-    handleDaemonMessage(msg)
-  })
-
-  port.onDisconnect.addListener(() => {
-    const disconnectedPort = port
-    isConnecting = false
-    const lastError = chrome.runtime.lastError
-    if (lastError) console.error("native host disconnected:", lastError.message)
-    console.log("connection_lost", lastError?.message)
-    clearNativeStateFor(disconnectedPort)
-    if (isWsOpen()) {
-      activeTransport = "websocket"
-      console.log("native host down but ws channel active, switching to websocket")
-      recoverPendingRequestsAfterNativeDisconnect(
-        pendingRequests,
-        (msg) => sendToHost(msg, true, true)
-      )
-      pendingRequests.clear()
-      scheduleNativeReconnect()
-      return
-    }
-    recoverPendingRequestsAfterNativeDisconnect(
-      pendingRequests,
-      (msg) => sendToHost(msg, true, true)
-    )
-    pendingRequests.clear()
-    scheduleNativeReconnect()
-  })
-
-  nativePort = port
-  pendingHandshakePort = port
-  const ping = safeNativePortPing(port)
-  if (!ping.posted) {
-    clearTimeout(handshakeTimer)
-    clearNativeStateFor(port)
-    isConnecting = false
-    scheduleNativeReconnect()
-  }
-}
+// (original native transport connectToHost removed — see EDITH spawn version below)
 
 function startWsKeepAlive(): void {
   if (wsKeepAliveTimer) clearInterval(wsKeepAliveTimer)
@@ -344,11 +255,61 @@ export function registerStorageContextListener(): void {
   })
 }
 
-// EDITH fork: alarm only maintains the WebSocket channel — no native messaging.
+// EDITH fork: connectToHost() is used ONLY to auto-spawn the bridge server via
+// native messaging. It is NOT used as a message transport — WebSocket handles that.
+// Chrome spawns the server binary, which starts HTTP :3000 + WS :19222, then
+// the extension connects over WebSocket as normal.
+let spawnInFlight = false
+
+export function connectToHost(): void {
+  if (spawnInFlight) return
+  spawnInFlight = true
+
+  let port: chrome.runtime.Port
+  try {
+    port = chrome.runtime.connectNative("com.edith.bridge")
+  } catch (err) {
+    console.warn("connectNative failed (bridge not installed?):", err)
+    spawnInFlight = false
+    return
+  }
+
+  const timeout = setTimeout(() => {
+    console.warn("bridge spawn timeout — is install-edith.sh/ps1 run?")
+    try { port.disconnect() } catch { /**/ }
+    spawnInFlight = false
+  }, 10_000)
+
+  port.onMessage.addListener((msg: { type?: string; ok?: boolean }) => {
+    if (msg.type === "pong") {
+      clearTimeout(timeout)
+      spawnInFlight = false
+      console.log("bridge server confirmed running — WS channel will connect")
+      // Close the native port — we don't need it as a transport.
+      // The standalone server process is detached and survives this disconnect.
+      try { port.disconnect() } catch { /**/ }
+    }
+  })
+
+  port.onDisconnect.addListener(() => {
+    clearTimeout(timeout)
+    spawnInFlight = false
+    const err = chrome.runtime.lastError
+    if (err) console.warn("bridge native port disconnected:", err.message)
+  })
+
+  try { port.postMessage({ type: "ping" }) } catch { /**/ }
+}
+
 export function registerAlarmListener(): void {
   chrome.alarms.create("keepalive", { periodInMinutes: 0.5 })
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== "keepalive") return
-    if (!wsChannel || wsChannel.readyState === WebSocket.CLOSED) connectWsChannel()
+    // Reconnect WebSocket if dropped
+    if (!wsChannel || wsChannel.readyState === WebSocket.CLOSED) {
+      connectWsChannel()
+      // If WS keeps failing, try to respawn the server
+      if (!wsReady) connectToHost()
+    }
   })
 }
