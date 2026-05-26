@@ -14,38 +14,61 @@ import { resolveRef } from "../ref-registry"
 // ── CSS selector ─────────────────────────────────────────────────────────────
 
 function escapeCss(str: string): string {
-  // CSS.escape is available in the browser's isolated world
   if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
     return CSS.escape(str)
   }
-  // Fallback: escape special chars manually
   return str.replace(/([!"#$%&'()*+,.\/:;<=>?@[\\\]^`{|}~])/g, "\\$1")
 }
 
-function buildCSSSelector(el: Element): string {
-  // Fastest path: unique ID
+/**
+ * Returns a self-contained CSS anchor for `el` if it has any stable
+ * identifying attribute — id, data-testid, aria-label, or name (form fields).
+ * Returns null if none found (caller must keep walking up).
+ */
+function stableCssAnchor(el: Element): string | null {
   if (el.id) return `#${escapeCss(el.id)}`
+
+  const testId = el.getAttribute("data-testid") || el.getAttribute("data-test-id")
+  if (testId) return `[data-testid="${escapeCss(testId)}"]`
+
+  const ariaLabel = el.getAttribute("aria-label")
+  if (ariaLabel) return `[aria-label="${escapeCss(ariaLabel)}"]`
+
+  const name = el.getAttribute("name")
+  const tag  = el.tagName.toLowerCase()
+  if (name && ["input","select","textarea","form","button"].includes(tag)) {
+    return `${tag}[name="${escapeCss(name)}"]`
+  }
+
+  return null
+}
+
+function buildCSSSelector(el: Element): string {
+  // Check the element itself first
+  const self = stableCssAnchor(el)
+  if (self) return self
 
   const parts: string[] = []
   let current: Element | null = el
 
   while (current && current !== document.body && current !== document.documentElement) {
-    let segment = current.tagName.toLowerCase()
-
-    if (current.id) {
-      // Found a unique ID ancestor — anchor here and stop
-      segment = `#${escapeCss(current.id)}`
-      parts.unshift(segment)
-      break
+    // Check every ancestor for a stable anchor — not just id
+    if (current !== el) {
+      const anchor = stableCssAnchor(current)
+      if (anchor) {
+        parts.unshift(anchor)
+        break
+      }
     }
 
+    let segment = current.tagName.toLowerCase()
+
     // Add meaningful class names (skip utility/generated ones)
-    const classes = [...current.classList]
-      .filter(c =>
-        !c.startsWith("__interceptor") &&
-        !/^[a-z]{1,2}[0-9]/.test(c) &&  // skip single-letter+digit hashes
-        c.length <= 40                    // skip extremely long generated names
-      )
+    const classes = [...current.classList].filter(c =>
+      !c.startsWith("__interceptor") &&
+      !/^[a-z]{1,2}[0-9]/.test(c) &&
+      c.length <= 40
+    )
     if (classes.length > 0) {
       segment += classes.slice(0, 3).map(c => `.${escapeCss(c)}`).join("")
     }
@@ -68,13 +91,47 @@ function buildCSSSelector(el: Element): string {
 
 // ── XPath ─────────────────────────────────────────────────────────────────────
 
-function buildXPath(el: Element): string {
+/**
+ * Returns a self-contained XPath anchor for `el` if it has any stable
+ * identifying attribute — same priority order as stableCssAnchor.
+ */
+function stableXPathAnchor(el: Element): string | null {
   if (el.id) return `//*[@id="${el.id}"]`
+
+  const testId = el.getAttribute("data-testid") || el.getAttribute("data-test-id")
+  if (testId) return `//*[@data-testid="${testId}"]`
+
+  const ariaLabel = el.getAttribute("aria-label")
+  if (ariaLabel) return `//*[@aria-label="${ariaLabel}"]`
+
+  const name = el.getAttribute("name")
+  const tag  = el.tagName.toLowerCase()
+  if (name && ["input","select","textarea","form","button"].includes(tag)) {
+    return `//${tag}[@name="${name}"]`
+  }
+
+  return null
+}
+
+function buildXPath(el: Element): string {
+  // Check the element itself first
+  const self = stableXPathAnchor(el)
+  if (self) return self
 
   const parts: string[] = []
   let current: Element | null = el
 
   while (current && current !== document.documentElement) {
+    // Check every ancestor for a stable anchor
+    if (current !== el) {
+      const anchor = stableXPathAnchor(current)
+      if (anchor) {
+        // Prepend relative path from anchor down to el
+        parts.unshift(anchor)
+        break
+      }
+    }
+
     const tag    = current.tagName.toLowerCase()
     const parent = current.parentElement
     if (!parent) break
@@ -86,7 +143,14 @@ function buildXPath(el: Element): string {
     current = parent
   }
 
-  return "/" + parts.join("/")
+  // If we anchored on an ancestor, join with / between the anchor and the relative path
+  const joined = parts.join("/")
+  return joined.startsWith("//*") || joined.startsWith("//") ? joined : "/" + joined
+}
+
+// ── Public helper for other modules ──────────────────────────────────────────
+export function getElementSelectors(el: Element): { css: string; xpath: string } {
+  return { css: buildCSSSelector(el), xpath: buildXPath(el) }
 }
 
 // ── Handler ───────────────────────────────────────────────────────────────────

@@ -26,6 +26,7 @@ import { handleFindElement, handleSemanticResolve, handleFindAndClick, handleFin
 import { handleCanvasAction } from "./content/scene/engine"
 import { handleDomScreenshot } from "./content/dom-screenshot"
 import { handleSelectorGet } from "./content/data/selector"
+import { handleStartRecording, handleStopRecording } from "./content/data/recorder"
 
 type Action = { type: string; [key: string]: unknown }
 type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown; changes?: unknown }
@@ -206,6 +207,8 @@ async function executeAction(action: Action): Promise<ActionResult> {
       }
       case "selector_get":
         return handleSelectorGet(action as Parameters<typeof handleSelectorGet>[0])
+      case "start_recording":  return handleStartRecording()
+      case "stop_recording":   return handleStopRecording()
       case "evaluate":
         return { success: false, error: "evaluate is handled by background script — this should not be reached" }
       default:

@@ -188,6 +188,72 @@ POST /browser/find
 ```
 Returns the ref of the best-matching element.
 
+### Recording user interactions ✨ (EDITH-specific)
+
+Record what the user does in the browser and replay it as structured events.
+
+**Start recording** — clears the buffer and attaches event listeners in the page:
+```http
+POST /browser/recording/start
+{ "tabId": 123 }
+```
+
+**Stop recording** — detaches listeners:
+```http
+POST /browser/recording/stop
+```
+
+**Get recorded events** — returns the buffer and clears it by default:
+```http
+GET /browser/recording/events
+GET /browser/recording/events?clear=false   ← keep events in buffer
+```
+
+Response:
+```json
+{
+  "success": true,
+  "data": {
+    "count": 3,
+    "active": false,
+    "events": [
+      {
+        "action": "navigate",
+        "timestamp": 1716300000000,
+        "url": "https://app.example.com/login"
+      },
+      {
+        "action": "input",
+        "timestamp": 1716300001500,
+        "url": "https://app.example.com/login",
+        "tag": "input",
+        "type": "email",
+        "name": "email",
+        "css": "input[name=\"email\"]",
+        "xpath": "//input[@name=\"email\"]",
+        "value": "user@example.com"
+      },
+      {
+        "action": "click",
+        "timestamp": 1716300003000,
+        "url": "https://app.example.com/login",
+        "tag": "button",
+        "dataTestId": "login-btn",
+        "css": "[data-testid=\"login-btn\"]",
+        "xpath": "//*[@data-testid=\"login-btn\"]",
+        "text": "Sign in"
+      }
+    ]
+  }
+}
+```
+
+Each event includes: `action`, `timestamp`, `url`, `tag`, `css`, `xpath`, and whichever of `id`, `name`, `type`, `ariaLabel`, `dataTestId`, `placeholder`, `text`, `value` are present on the element.
+
+Captured actions: `click`, `input`, `change`, `submit`, `keydown` (Enter/Escape/Tab/…), `navigate`.
+
+Passwords are automatically masked as `"***"`.
+
 ### Generic action passthrough
 
 For any action not covered by the named endpoints:

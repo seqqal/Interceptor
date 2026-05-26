@@ -241,6 +241,14 @@ export function registerSwKeepaliveListener(): void {
   })
 }
 
+export function registerRecordingEventListener(): void {
+  chrome.runtime.onMessage.addListener((msg, _sender, _sendResponse) => {
+    if (msg.type !== "recorded_event") return false
+    sendToHost({ type: "event", event: "recorded_action", data: msg.event }, true)
+    return false
+  })
+}
+
 export function registerStorageContextListener(): void {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes.contextId) return

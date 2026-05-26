@@ -150,6 +150,12 @@ async function runNativeMessagingMode(): Promise<never> {
   while (true) await Bun.sleep(30_000)
 }
 
+// ── Recording buffer ──────────────────────────────────────────────────────────
+type RecordedEvent = Record<string, unknown>
+const recordingBuffer: RecordedEvent[] = []
+const RECORDING_BUFFER_CAP = 1000
+let recordingActive = false
+
 // ── Pending requests ──────────────────────────────────────────────────────────
 const pendingRequests = new Map<string, {
   resolve: (result: unknown) => void
@@ -247,6 +253,7 @@ const app = new Elysia()
         { name: "tabs",       description: "Tab management" },
         { name: "screenshot", description: "Page screenshots" },
         { name: "generic",    description: "Generic passthrough for any extension action" },
+        { name: "recording",  description: "Record user interactions in the browser" },
       ],
     },
   }))
@@ -609,6 +616,71 @@ const app = new Elysia()
     },
   })
 
+  // ── POST /browser/recording/start ────────────────────────────────────────
+  .post("/browser/recording/start", async ({ body }) => {
+    recordingBuffer.length = 0   // clear previous session
+    recordingActive = true
+    const result = await callExtension({ type: "start_recording" }, body?.tabId)
+    return result
+  }, {
+    body: t.Optional(t.Object({
+      tabId: t.Optional(t.Number({ description: "Tab to record. Omit for active tab." })),
+    })),
+    response: SuccessResponse,
+    detail: {
+      tags:        ["recording"],
+      summary:     "Start recording user interactions",
+      description: "Attaches event listeners in the page. Clears any previous recording buffer.",
+    },
+  })
+
+  // ── POST /browser/recording/stop ─────────────────────────────────────────
+  .post("/browser/recording/stop", async ({ body }) => {
+    recordingActive = false
+    const result = await callExtension({ type: "stop_recording" }, body?.tabId)
+    return result
+  }, {
+    body: t.Optional(t.Object({
+      tabId: t.Optional(t.Number()),
+    })),
+    response: SuccessResponse,
+    detail: {
+      tags:    ["recording"],
+      summary: "Stop recording user interactions",
+    },
+  })
+
+  // ── GET /browser/recording/events ────────────────────────────────────────
+  .get("/browser/recording/events", ({ query }) => {
+    const events = [...recordingBuffer]
+    if (query.clear !== "false") recordingBuffer.length = 0
+    return {
+      success: true,
+      data: {
+        count:  events.length,
+        active: recordingActive,
+        events,
+      },
+    }
+  }, {
+    query: t.Object({
+      clear: t.Optional(t.String({ description: "Set to 'false' to keep events in buffer after reading (default: clears buffer)" })),
+    }),
+    response: t.Object({
+      success: t.Boolean(),
+      data: t.Object({
+        count:  t.Number(),
+        active: t.Boolean(),
+        events: t.Array(t.Unknown()),
+      }),
+    }),
+    detail: {
+      tags:        ["recording"],
+      summary:     "Get recorded events",
+      description: "Returns all buffered events (up to 1000). Clears the buffer by default — pass `?clear=false` to keep them.",
+    },
+  })
+
   // ── POST /browser/action ──────────────────────────────────────────────────
   .post("/browser/action", async ({ body }) => {
     return callExtension(body.action, body.tabId)
@@ -669,8 +741,13 @@ Bun.serve<undefined>({
 
       if (msg.type === "keepalive") return
 
-      // Monitor / network events — log only
+      // Monitor / network events
       if (msg.type === "event") {
+        if (msg.event === "recorded_action" && recordingActive) {
+          if (recordingBuffer.length < RECORDING_BUFFER_CAP) {
+            recordingBuffer.push(msg.data as RecordedEvent)
+          }
+        }
         log(`event: ${msg.event} ${str.slice(0, 200)}`)
         return
       }
